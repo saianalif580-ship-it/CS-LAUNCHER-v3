@@ -1,6 +1,12 @@
 plugins {
     id 'com.android.application' version '8.7.2'
-    id 'com.google.gms.google-services'
+}
+
+def googleServicesConfig = file("google-services.json")
+if (googleServicesConfig.isFile()) {
+    apply plugin: 'com.google.gms.google-services'
+} else {
+    logger.lifecycle("No google-services.json found; building without Firebase service configuration.")
 }
 
 static def getDate() { return new Date().format('yyyyMMdd') }

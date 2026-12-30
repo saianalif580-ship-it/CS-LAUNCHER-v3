@@ -17,7 +17,9 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ComponentName;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.IntentFilter;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.res.Configuration;
@@ -26,6 +28,9 @@ import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.media.projection.MediaProjectionManager;
+import android.content.pm.PackageManager;
+import android.Manifest;
 import android.view.ViewGroup;
 import android.widget.ImageView;
 import android.os.IBinder;
@@ -43,6 +48,7 @@ import androidx.annotation.Keep;
 import androidx.annotation.NonNull;
 import androidx.annotation.RequiresApi;
 import androidx.core.content.ContextCompat;
+import androidx.core.app.ActivityCompat;
 import androidx.drawerlayout.widget.DrawerLayout;
 
 import com.kdt.LoggerView;
@@ -65,6 +71,7 @@ import android.content.SharedPreferences;
 import android.widget.TextView;
 import net.kdt.pojavlaunch.prefs.QuickSettingSideDialog;
 import net.kdt.pojavlaunch.services.GameService;
+import net.kdt.pojavlaunch.services.ScreenRecorderService;
 import net.kdt.pojavlaunch.utils.JREUtils;
 import net.kdt.pojavlaunch.utils.MCOptionUtils;
 import net.kdt.pojavlaunch.utils.TouchControllerUtils;
@@ -78,9 +85,13 @@ import org.lwjgl.glfw.CallbackBridge;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.IdentityHashMap;
+import java.util.Map;
 import java.util.Objects;
 
 public class MainActivity extends BaseActivity implements ControlButtonMenuListener, EditorExitable, ServiceConnection {
+    private static final int REQUEST_SCREEN_CAPTURE = 4701;
+    private static final int REQUEST_RECORD_AUDIO = 4702;
     public static volatile ClipboardManager GLOBAL_CLIPBOARD;
     public static final String TAG = "MainActivity";
     public static final String INTENT_MINECRAFT_VERSION = "intent_version";
@@ -103,6 +114,24 @@ public class MainActivity extends BaseActivity implements ControlButtonMenuListe
     private GyroControl mGyroControl = null;
     private ControlLayout mControlLayout;
     private HotbarView mHotbarView;
+    private final Map<View, Integer> mRecordingOverlayVisibility = new IdentityHashMap<>();
+    private boolean mRecordingOverlaysHidden;
+    private boolean mRecorderPromptActive;
+    private final BroadcastReceiver mScreenRecorderReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (ScreenRecorderService.ACTION_RECORDING_STOPPED.equals(intent.getAction())) {
+                restoreRecordingOverlays();
+                Toast.makeText(MainActivity.this, R.string.cs_screen_record_saved,
+                        Toast.LENGTH_SHORT).show();
+            } else if (ScreenRecorderService.ACTION_RECORDING_FAILED.equals(intent.getAction())) {
+                restoreRecordingOverlays();
+                Toast.makeText(MainActivity.this,
+                        intent.getStringExtra(ScreenRecorderService.EXTRA_ERROR),
+                        Toast.LENGTH_LONG).show();
+            }
+        }
+    };
 
     MinecraftProfile minecraftProfile;
     private String mLaunchAccountName;
@@ -122,6 +151,11 @@ public class MainActivity extends BaseActivity implements ControlButtonMenuListe
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        IntentFilter recorderFilter = new IntentFilter();
+        recorderFilter.addAction(ScreenRecorderService.ACTION_RECORDING_STOPPED);
+        recorderFilter.addAction(ScreenRecorderService.ACTION_RECORDING_FAILED);
+        ContextCompat.registerReceiver(this, mScreenRecorderReceiver, recorderFilter,
+                ContextCompat.RECEIVER_NOT_EXPORTED);
         net.kdt.pojavlaunch.performance.GameSessionState.markActive(this);
         mGameStateController=new net.kdt.pojavlaunch.performance.AndroidGameStateController(this);mGameStateController.loading();
         mThermalTelemetry=new net.kdt.pojavlaunch.performance.ThermalTelemetry(this);mThermalTelemetry.start();
@@ -307,6 +341,7 @@ public class MainActivity extends BaseActivity implements ControlButtonMenuListe
                     case 3: openQuickSettings(); break;
                     case 4: openCustomControls(); break;
                     case 5: openResourceBrowser(); break; // user req: packs/shaders without leaving the game
+                    case 6: toggleScreenRecording(); break;
                 }
                 drawerLayout.closeDrawers();
             };
@@ -399,7 +434,7 @@ public class MainActivity extends BaseActivity implements ControlButtonMenuListe
         net.kdt.pojavlaunch.customcontrols.mouse.CustomCursorRenderer.setHostResumed(false);
         if (minecraftGLView != null) minecraftGLView.onHostPause();
         mGyroControl.disable();
-        if (CallbackBridge.isGrabbing()){
+        if (CallbackBridge.isGrabbing() && !mRecorderPromptActive){
             sendKeyPress(LwjglGlfwKeycode.GLFW_KEY_ESCAPE);
         }
         if(mQuickSettingSideDialog != null) {
@@ -429,6 +464,8 @@ public class MainActivity extends BaseActivity implements ControlButtonMenuListe
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        unregisterReceiver(mScreenRecorderReceiver);
+        restoreRecordingOverlays();
         net.kdt.pojavlaunch.performance.GameSessionState.clear();
         Tools.MAIN_HANDLER.removeCallbacks(mFirstFrameWatcher);
         if(mThermalTelemetry!=null)mThermalTelemetry.stop();
@@ -438,6 +475,80 @@ public class MainActivity extends BaseActivity implements ControlButtonMenuListe
         CallbackBridge.removeGrabListener(touchpad);
         CallbackBridge.removeGrabListener(minecraftGLView);
         ContextExecutor.clearActivity();
+    }
+
+    private void toggleScreenRecording() {
+        if (ScreenRecorderService.isRecording()) {
+            startService(new Intent(this, ScreenRecorderService.class)
+                    .setAction(ScreenRecorderService.ACTION_STOP));
+            return;
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            mRecorderPromptActive = true;
+            ActivityCompat.requestPermissions(this,
+                    new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_RECORD_AUDIO);
+            return;
+        }
+        requestScreenCaptureConsent();
+    }
+
+    private void requestScreenCaptureConsent() {
+        mRecorderPromptActive = true;
+        MediaProjectionManager manager = (MediaProjectionManager)
+                getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+        startActivityForResult(manager.createScreenCaptureIntent(), REQUEST_SCREEN_CAPTURE);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions,
+                                           @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_RECORD_AUDIO) {
+            mRecorderPromptActive = false;
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                requestScreenCaptureConsent();
+            } else {
+                Toast.makeText(this, R.string.cs_screen_record_audio_permission, Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    private void hideRecordingOverlays(View view) {
+        if (view == minecraftGLView) return;
+        if (containsGameSurface(view)) {
+            if (view instanceof ViewGroup) {
+                ViewGroup group = (ViewGroup) view;
+                for (int i = 0; i < group.getChildCount(); i++) {
+                    hideRecordingOverlays(group.getChildAt(i));
+                }
+            }
+            return;
+        }
+        if (view.getVisibility() != View.INVISIBLE) {
+            mRecordingOverlayVisibility.put(view, view.getVisibility());
+            view.setVisibility(View.INVISIBLE);
+        }
+        mRecordingOverlaysHidden = true;
+    }
+
+    private boolean containsGameSurface(View view) {
+        if (view == minecraftGLView) return true;
+        if (!(view instanceof ViewGroup)) return false;
+        ViewGroup group = (ViewGroup) view;
+        for (int i = 0; i < group.getChildCount(); i++) {
+            if (containsGameSurface(group.getChildAt(i))) return true;
+        }
+        return false;
+    }
+
+    private void restoreRecordingOverlays() {
+        if (!mRecordingOverlaysHidden) return;
+        for (Map.Entry<View, Integer> entry : mRecordingOverlayVisibility.entrySet()) {
+            entry.getKey().setVisibility(entry.getValue());
+        }
+        mRecordingOverlayVisibility.clear();
+        mRecordingOverlaysHidden = false;
     }
 
     @Override
@@ -656,6 +767,27 @@ public class MainActivity extends BaseActivity implements ControlButtonMenuListe
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+
+        if (requestCode == REQUEST_SCREEN_CAPTURE) {
+            mRecorderPromptActive = false;
+            if (resultCode != RESULT_OK || data == null) {
+                Toast.makeText(this, R.string.cs_screen_record_cancelled, Toast.LENGTH_SHORT).show();
+                return;
+            }
+            hideRecordingOverlays(getWindow().getDecorView());
+            Intent startIntent = new Intent(this, ScreenRecorderService.class)
+                    .setAction(ScreenRecorderService.ACTION_START)
+                    .putExtra(ScreenRecorderService.EXTRA_RESULT_CODE, resultCode)
+                    .putExtra(ScreenRecorderService.EXTRA_RESULT_DATA, data);
+            try {
+                ContextCompat.startForegroundService(this, startIntent);
+            } catch (RuntimeException e) {
+                restoreRecordingOverlays();
+                Toast.makeText(this, R.string.cs_screen_record_start_failed, Toast.LENGTH_LONG).show();
+                Log.e(TAG, "Unable to start screen recorder", e);
+            }
+            return;
+        }
 
         if (requestCode == 1 && resultCode == Activity.RESULT_OK) {
             // Reload PREF_DEFAULTCTRL_PATH
