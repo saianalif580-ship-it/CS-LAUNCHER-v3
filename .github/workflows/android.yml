@@ -10,6 +10,7 @@ on:
 env:
   APP_NAME: "JG Launcher"
   JAVA_VERSION: "21"
+  NDK_VERSION: "27.1.12297006"
   GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dorg.gradle.jvmargs=-Xmx4g"
 
 jobs:
@@ -18,20 +19,35 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [ "all", "arm64" ]
+        include:
+          - arch: "arm64"
+            abi_filters: "arm64-v8a"
+          - arch: "all"
+            abi_filters: "armeabi-v7a,arm64-v8a,x86,x86_64"
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
+      - name: Checkout repository (with submodules)
+        uses: actions/checkout@v4
         with:
           submodules: recursive
 
       - name: Set up JDK 21
+        id: jdk
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
           cache: gradle
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+        with:
+          ndk-version: ${{ env.NDK_VERSION }}
+          packages: |
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
+            cmake;3.22.1
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -39,16 +55,64 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
 
-      - name: Build JG Launcher APK (${{ matrix.arch }})
+      - name: Verify JDK, SDK, and NDK paths
+        run: |
+          mkdir -p dist/${{ matrix.arch }}/logs
+          {
+            echo "JAVA_HOME=${JAVA_HOME}"
+            java -version
+            echo "ANDROID_HOME=${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+            echo "NDK_HOME=${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/${NDK_VERSION}}"
+            ls -la "${ANDROID_HOME}/ndk" || true
+          } | tee dist/${{ matrix.arch }}/logs/env-check.txt
+
+      - name: Build JG Launcher Debug APK (${{ matrix.arch }})
         env:
           APP_NAME: ${{ env.APP_NAME }}
+          ANDROID_NDK_ROOT: ${{ env.ANDROID_HOME }}/ndk/${{ env.NDK_VERSION }}
         run: |
-          ./gradlew :app:assembleDebug -Parch=${{ matrix.arch }} --no-daemon
+          set -o pipefail
+          ./gradlew :app:assembleDebug \
+            -Parch=${{ matrix.arch }} \
+            -PabiFilters="${{ matrix.abi_filters }}" \
+            --no-daemon --stacktrace 2>&1 | tee dist/${{ matrix.arch }}/logs/gradle-build.log
 
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v8
+      - name: Collect Debug APK, NDK libs, and required build files
+        if: always()
+        run: |
+          mkdir -p dist/${{ matrix.arch }}/apks dist/${{ matrix.arch }}/meta dist/${{ matrix.arch }}/native-libs dist/${{ matrix.arch }}/logs
+
+          # Debug APK গুলো কপি
+          find . -path "*/build/outputs/apk/debug/*.apk" -exec cp -v {} dist/${{ matrix.arch }}/apks/ \; 2>/dev/null || true
+
+          # Metadata, mapping, proguard/R8 ও manifest/build info
+          find . -path "*/build/outputs/apk/debug/output-metadata.json" -exec cp -v {} dist/${{ matrix.arch }}/meta/ \; 2>/dev/null || true
+          find . -path "*/build/outputs/mapping/debug/*" -type f -exec cp -v {} dist/${{ matrix.arch }}/meta/ \; 2>/dev/null || true
+          find . -path "*/build/intermediates/merged_native_libs/debug/*" -name "*.so" -exec cp -v {} dist/${{ matrix.arch }}/native-libs/ \; 2>/dev/null || true
+
+          # Build info ফাইল
+          {
+            echo "APP_NAME=${APP_NAME}"
+            echo "ARCH=${{ matrix.arch }}"
+            echo "ABI_FILTERS=${{ matrix.abi_filters }}"
+            echo "JAVA_VERSION=${JAVA_VERSION}"
+            echo "NDK_VERSION=${NDK_VERSION}"
+            echo "COMMIT_SHA=${GITHUB_SHA}"
+            echo "RUN_NUMBER=${GITHUB_RUN_NUMBER}"
+          } > dist/${{ matrix.arch }}/meta/build-info.txt
+
+          ls -laR dist/${{ matrix.arch }}
+
+      - name: Upload Debug APK, NDK libs & logs artifact
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          name: JG-Launcher-${{ matrix.arch }}-debug
-          path: "**/build/outputs/apk/debug/*.apk"
+          name: JG-Launcher-${{ matrix.arch }}-debug-bundle
+          path: |
+            dist/${{ matrix.arch }}/apks/*.apk
+            dist/${{ matrix.arch }}/meta/*
+            dist/${{ matrix.arch }}/native-libs/*.so
+            dist/${{ matrix.arch }}/logs/*.log
+            dist/${{ matrix.arch }}/logs/*.txt
           if-no-files-found: warn
           
