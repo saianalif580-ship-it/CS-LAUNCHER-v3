@@ -1,5 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <string name="cs_screen_record_toggle">Start / stop screen recording</string>
+    <string name="cs_screen_record_audio_permission">Microphone permission is required to record voice audio.</string>
+    <string name="cs_screen_record_cancelled">Screen recording was cancelled.</string>
+    <string name="cs_screen_record_start_failed">Screen recording could not be started.</string>
+    <string name="cs_screen_record_saved">Recording saved in Movies / CS Launcher.</string>
+    <string name="cs_screen_record_channel">Gameplay recording</string>
+    <string name="cs_screen_record_notification">Recording Minecraft</string>
+    <string name="cs_screen_record_notification_detail">Gameplay and microphone audio are being recorded.</string>
+    <string name="cs_screen_record_stop">Stop recording</string>
     <!-- App name part -->
     <string name="app_name" translatable="false">CS Launcher V3.1</string>
 

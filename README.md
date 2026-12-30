@@ -29,6 +29,9 @@ Experience a completely redesigned, horizontal-first landscape interface built w
 ### 🚀 Over-the-Air Updates
 Stay up to date automatically! CS Launcher V3 features an **in-launcher update system** that notifies you when a new release is available and downloads updates directly inside the app.
 
+### 🎥 Gameplay Recording
+Open the in-game drawer and choose **Start / stop screen recording**. After Android's screen-capture and microphone permission prompts, the launcher records gameplay video and voice audio while hiding its touch controls and launcher HUD overlays. On Android 10 and newer, recordings are saved to **Movies/CS Launcher**; older Android versions use the app's Movies folder. Stop recording from the in-game menu or the persistent recording notification.
+
 ---
 
 ## Quick Start
@@ -36,6 +39,16 @@ Stay up to date automatically! CS Launcher V3 features an **in-launcher update s
 1. **Download & Install**: Grab the latest release APK and install it on your Android device (Android 8.0+ supported).
 2. **Add Your Account**: Log in with your official Microsoft account, Ely.by account, or create an offline profile.
 3. **Customize & Play**: Select your Minecraft version, customize your on-screen control buttons, and hit **Play**!
+
+## Building APKs
+
+Use JDK 17 with the Android SDK, NDK `27.3.13750724`, and CMake `3.22.1`, then run:
+
+```sh
+./gradlew :app_pojavlauncher:assembleDebug :app_pojavlauncher:assembleRelease
+```
+
+GitHub Actions provisions these tools and publishes both APKs as workflow artifacts. Firebase configuration is optional; provide `GOOGLE_SERVICES_JSON_BASE64` as a repository Actions secret to include it in CI builds.
 
 ---
 
